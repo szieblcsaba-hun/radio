@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="hu">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Hullámhossz – online rádió</title>
+<style>
+:root{--bg:#f4f2ee;--card:#fff;--fg:#1d1b22;--mute:#6b6673;--line:#e2ded6;--acc:#c2410c;--onacc:#fff}
+@media(prefers-color-scheme:dark){:root{--bg:#131218;--card:#1e1c25;--fg:#f1eef6;--mute:#9d97a8;--line:#302d39;--acc:#fb923c;--onacc:#1d1b22}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.4 system-ui,sans-serif;padding-bottom:150px}
+main{max-width:760px;margin:auto;padding:16px}
+h1{font-size:24px;margin:8px 0 16px}h1 span{color:var(--acc)}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer;background:var(--card);border:1px solid var(--line);border-radius:999px;padding:7px 14px}
+button.on{background:var(--acc);border-color:var(--acc);color:var(--onacc)}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+input[type=search],select{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px;min-width:0}
+input[type=search]{flex:1 1 220px}
+#status{color:var(--mute);margin:12px 0}
+ul{list-style:none;padding:0;margin:0}
+li{display:flex;align-items:center;gap:10px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:8px;margin-bottom:8px}
+li.active{border-color:var(--acc)}
+.play{display:flex;flex:1;gap:12px;align-items:center;min-width:0;border:0;background:none;padding:0;text-align:left;border-radius:8px}
+.logo{width:46px;height:46px;border-radius:10px;flex:none;background:var(--line);display:grid;place-items:center;overflow:hidden;font-weight:700}
+.logo img{width:100%;height:100%;object-fit:contain;background:#fff}
+.txt{min-width:0}.txt b,.txt small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+small{color:var(--mute)}
+#state{overflow-wrap:anywhere;white-space:normal!important}#state a{color:var(--acc)}
+.fav{border:0;background:none;font-size:22px;color:var(--acc);padding:4px 10px}
+footer{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:1px solid var(--line);padding:10px 16px calc(10px + env(safe-area-inset-bottom))}
+.bar{max-width:728px;margin:auto}
+.top{display:flex;gap:12px;align-items:center}.top .txt{flex:1}
+#toggle{width:52px;height:52px;font-size:20px;padding:0;flex:none}
+.ctl{display:flex;gap:10px;align-items:center;margin-top:8px}
+.ctl input{flex:1;accent-color:var(--acc);min-width:0}
+.ctl select{padding:5px}
+</style>
+</head>
+<body>
+<main>
+  <h1>📻 Hullám<span>hossz</span></h1>
+  <div class="row" id="tabs">
+    <button data-tab="search" class="on">Böngészés</button>
+    <button data-tab="favs">★ Kedvencek</button>
+    <button data-tab="recent">Legutóbbiak</button>
+  </div>
+  <div id="filters">
+    <div class="row">
+      <input type="search" id="q" placeholder="Állomás neve…" aria-label="Keresés név szerint">
+      <select id="country" aria-label="Ország">
+        <option value="HU">Magyarország</option><option value="">Az egész világ</option>
+        <option value="AT">Ausztria</option><option value="RO">Románia</option><option value="SK">Szlovákia</option>
+        <option value="RS">Szerbia</option><option value="DE">Németország</option><option value="GB">Egyesült Királyság</option>
+        <option value="US">Egyesült Államok</option><option value="FR">Franciaország</option><option value="IT">Olaszország</option>
+        <option value="ES">Spanyolország</option>
+      </select>
+    </div>
+    <div class="row" id="tags"></div>
+  </div>
+  <div id="status" role="status"></div>
+  <ul id="list"></ul>
+  <div class="row"><button id="more" hidden>Több állomás</button></div>
+</main>
+<footer><div class="bar">
+  <div class="top">
+    <div class="txt"><b id="now">Válassz egy állomást</b><small id="state">Nincs lejátszás</small></div>
+    <button id="toggle" class="on" aria-label="Lejátszás vagy leállítás" disabled>▶</button>
+  </div>
+  <div class="ctl">
+    <span aria-hidden="true">🔊</span><input type="range" id="vol" min="0" max="1" step="0.01" aria-label="Hangerő">
+    <select id="sleep" aria-label="Elalvás időzítő">
+      <option value="0">⏱ Időzítő ki</option><option value="15">15 perc</option><option value="30">30 perc</option><option value="60">60 perc</option>
+    </select>
+  </div>
+</div></footer>
+<audio id="audio" preload="none"></audio>
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const audio = $('audio');
+const SERVERS = ['de1','de2','nl1','at1'].map(s => `https://${s}.api.radio-browser.info`);
+const PAGE = 40;
+const store = {
+  get(k, d){ try { return JSON.parse(localStorage.getItem('radio.'+k)) ?? d } catch { return d } },
+  set(k, v){ try { localStorage.setItem('radio.'+k, JSON.stringify(v)) } catch {} }
+};
+let favs = store.get('favs', []), recent = store.get('recent', []);
+let tab = 'search', results = [], offset = 0, tag = '', request = 0;
+let current = null, hls = null, playing = false, session = 0, sleepTimer, watchdog, onFail;
+
+async function api(path){
+  for (const base of SERVERS) {
+    try {
+      const r = await fetch(base + path, { signal: AbortSignal.timeout?.(8000) });
+      if (r.ok) return await r.json();
+    } catch {}
+  }
+  throw new Error('offline');
+}
+
+async function search(append = false){
+  const id = ++request;
+  if (!append) { offset = 0; results = []; }
+  render('Betöltés…');
+  const p = new URLSearchParams({ hidebroken:'true', order:'clickcount', reverse:'true', limit:PAGE, offset });
+  if ($('q').value.trim()) p.set('name', $('q').value.trim());
+  if ($('country').value) p.set('countrycode', $('country').value);
+  if (tag) p.set('tag', tag);
+  try {
+    const data = await api('/json/stations/search?' + p);
+    if (id !== request) return;
+    const seen = new Set(results.map(s => s.id));
+    for (const s of data) {
+      const st = { id:s.stationuuid, name:(s.name||'').trim() || 'Névtelen állomás', url:s.url_resolved || s.url, alt:s.url,
+        icon:s.favicon, tags:s.tags, codec:s.codec, bitrate:s.bitrate, country:s.countrycode, hls:s.hls };
+      if (st.url && !seen.has(st.id)) results.push(st);
+    }
+    offset += data.length;
+    render(results.length ? '' : 'Nincs találat. Próbálj másik nevet, országot vagy műfajt.');
+    $('more').hidden = data.length < PAGE;
+  } catch {
+    if (id === request) render('Nem sikerült elérni az állomáslistát. Ellenőrizd az internetkapcsolatot, majd keress újra.');
+  }
+}
+
+function el(tagName, cls, text){
+  const e = document.createElement(tagName);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+}
+
+function render(msg){
+  const items = tab === 'search' ? results : tab === 'favs' ? favs : recent;
+  if (msg === undefined) msg = items.length ? '' : tab === 'favs' ? 'Még nincs kedvenced. Koppints a ☆ jelre egy állomásnál.' : tab === 'recent' ? 'Még nem hallgattál semmit.' : '';
+  $('status').textContent = msg;
+  $('filters').hidden = tab !== 'search';
+  $('more').hidden = true;
+  $('list').replaceChildren(...items.map(s => {
+    const li = el('li', current?.id === s.id ? 'active' : '');
+    const play = el('button', 'play');
+    const logo = el('span', 'logo', s.name.charAt(0).toUpperCase());
+    if (/^https?:/.test(s.icon || '')) {
+      const img = new Image(); img.alt = ''; img.loading = 'lazy';
+      img.onerror = () => logo.textContent = s.name.charAt(0).toUpperCase();
+      img.src = s.icon; logo.replaceChildren(img);
+    }
+    const txt = el('span', 'txt');
+    const info = [s.country, (s.tags||'').split(',').slice(0,3).join(', '), s.bitrate ? s.bitrate+' kbps' : ''].filter(Boolean).join(' · ');
+    txt.append(el('b', '', s.name), el('small', '', info));
+    play.append(logo, txt); play.onclick = () => start(s);
+    const isFav = favs.some(f => f.id === s.id);
+    const fav = el('button', 'fav', isFav ? '★' : '☆');
+    fav.setAttribute('aria-label', isFav ? 'Törlés a kedvencekből' : 'Kedvencekhez adás');
+    fav.onclick = () => {
+      favs = isFav ? favs.filter(f => f.id !== s.id) : [...favs, s];
+      store.set('favs', favs);
+      const showMore = !$('more').hidden;
+      render(tab === 'search' ? $('status').textContent : undefined);
+      $('more').hidden = !showMore;
+    };
+    li.append(play, fav);
+    return li;
+  }));
+  if (tab === 'search' && results.length && !msg && offset % PAGE === 0) $('more').hidden = false;
+}
+
+function setState(text, isPlaying = playing){
+  playing = isPlaying;
+  $('state').textContent = text;
+  $('toggle').textContent = playing ? '■' : '▶';
+}
+
+function release(){
+  session++;
+  clearTimeout(watchdog);
+  if (hls) { hls.destroy(); hls = null; }
+  audio.pause(); audio.removeAttribute('src'); audio.load();
+}
+
+function stop(text = 'Leállítva'){ release(); setState(text, false); }
+
+// Ellenőrzött tartalék címek (Icecast, HTTPS)
+const BACKUP = { 'oxygen music':'https://oxygenmusic.hu:8443/oxygenmusic_192', 'oxygen happy':'https://oxygenmusic.hu:8443/oxygenhappy_320' };
+
+function candidates(s){
+  const list = [], add = (url, isHls) => {
+    if (url && !list.some(c => c.url === url && c.hls === isHls)) list.push({ url, hls:isHls });
+  };
+  for (const url of [s.url, s.alt, BACKUP[s.name.toLowerCase()]]) {
+    if (!url || /\.(pls|m3u|asx|xspf)(\?|$)/i.test(url)) continue;
+    const m3u8 = /\.m3u8(\?|$)/i.test(url);
+    add(url, m3u8 || (s.hls == 1 && url === s.url));
+    if (!m3u8) add(url, false);
+  }
+  return list.length ? list : [{ url:s.url, hls:false }];
+}
+
+function attempt(list, i){
+  release();
+  const mine = session, c = list[i];
+  const next = () => {
+    if (mine !== session) return;
+    if (i + 1 < list.length) return attempt(list, i + 1);
+    stop('Nem játszható le. ');
+    const a = el('a', '', 'Közvetlen megnyitás');
+    a.href = /^https?:/i.test(c.url) ? c.url : '#'; a.target = '_blank'; a.rel = 'noopener';
+    $('state').append(a, ' · ' + c.url);
+  };
+  onFail = next;
+  setState(i ? 'Másik cím kipróbálása…' : 'Csatlakozás…', true);
+  watchdog = setTimeout(next, 15000);
+  if (c.hls && window.Hls?.isSupported()) {
+    hls = new Hls();
+    hls.on(Hls.Events.ERROR, (_, d) => { if (d.fatal) next(); });
+    hls.loadSource(c.url); hls.attachMedia(audio);
+  } else audio.src = c.url;
+  audio.play().catch(e => {
+    if (mine !== session) return;
+    if (e.name === 'NotAllowedError') stop('Nyomd meg a ▶ gombot az indításhoz.'); else next();
+  });
+}
+
+function start(s){
+  current = s;
+  $('now').textContent = s.name; $('toggle').disabled = false;
+  attempt(candidates(s), 0);
+  recent = [s, ...recent.filter(r => r.id !== s.id)].slice(0, 20);
+  store.set('recent', recent);
+  if ('mediaSession' in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title:s.name, artist:'Online rádió' });
+  fetch(`${SERVERS[0]}/json/url/${encodeURIComponent(s.id)}`).catch(() => {});
+  const showMore = !$('more').hidden;
+  render(tab === 'search' ? $('status').textContent : undefined);
+  $('more').hidden = !showMore;
+}
+
+audio.onplaying = () => { clearTimeout(watchdog); setState('● Élő adás', true); };
+audio.onwaiting = () => { if (playing) setState('Pufferelés…'); };
+audio.onerror = () => { if (playing && audio.getAttribute('src')) onFail(); };
+audio.onended = () => { if (playing) stop('Az adás megszakadt.'); };
+audio.onpause = () => { if (playing && audio.paused && audio.currentSrc && !audio.ended && !audio.error) setState('Szünet', false); };
+
+$('toggle').onclick = () => playing ? stop() : current && start(current);
+if ('mediaSession' in navigator) {
+  navigator.mediaSession.setActionHandler('play', () => current && start(current));
+  navigator.mediaSession.setActionHandler('pause', () => stop());
+}
+audio.volume = $('vol').value = store.get('vol', 0.8);
+$('vol').oninput = e => { audio.volume = +e.target.value; store.set('vol', audio.volume); };
+$('sleep').onchange = e => {
+  clearTimeout(sleepTimer);
+  const min = +e.target.value;
+  if (min) sleepTimer = setTimeout(() => { stop('Az időzítő leállította a rádiót.'); e.target.value = '0'; }, min * 60000);
+};
+
+[['','Mind'],['pop','Pop'],['rock','Rock'],['news','Hírek'],['dance','Dance'],['jazz','Jazz'],['classical','Klasszikus'],['retro','Retro']].forEach(([value, label]) => {
+  const b = el('button', value === tag ? 'on' : '', label);
+  b.onclick = () => { tag = value; [...$('tags').children].forEach(c => c.classList.toggle('on', c === b)); search(); };
+  $('tags').append(b);
+});
+$('tabs').onclick = e => {
+  const b = e.target.closest('button'); if (!b) return;
+  tab = b.dataset.tab; request++;
+  [...$('tabs').children].forEach(c => c.classList.toggle('on', c === b));
+  if (tab === 'search') search(); else render();
+};
+let debounce;
+$('q').oninput = () => { clearTimeout(debounce); debounce = setTimeout(() => search(), 400); };
+$('country').onchange = () => search();
+$('more').onclick = () => search(true);
+search();
+</script>
+</body>
+</html>
